@@ -1,4 +1,6 @@
-quart
-pyrofork
-TgCrypto
-hypercorn
+pyTelegramBotAPI
+pymongo>=4.6.0
+dnspython>=2.4.0
+flask
+gunicorn
+pytz
