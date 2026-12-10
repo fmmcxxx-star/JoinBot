@@ -57,7 +57,7 @@ DEFAULT_CONFIG = {
         "<blockquote><b>שלח הודעה כאן לתשלום ולקבלת הקישורים:⬇️💋</b></blockquote>\n"
         "<b>⭐️https://t.me/m/7_KEyMT7OTg8</b>"
     ),
-    "approve_delay": 5,  # بالدقائق (الافتراضي 5 دقائق)
+    "approve_delay": 5,  # بالدقائق (الافتراضي 5 دقائق، و -1 للقبول اليدوي لاحقاً)
     "buttons": [
         {"id": "btn_1", "text": "🔐 שיתוף 0/2", "type": "url", "value": DEFAULT_SHARE_URL},
         {"id": "btn_2", "text": "📥 אימות שיתוף", "type": "alert", "value": "⚠️ סליחה יקירי, עליך לשתף קודם! 📲"},
@@ -137,7 +137,7 @@ def auto_approve_worker():
     while True:
         try:
             now = datetime.now()
-            due_requests = list(requests_col.find({"approve_at": {"$lte": now}}))
+            due_requests = list(requests_col.find({"approve_at": {"$ne": None, "$lte": now}}))
             for req in due_requests:
                 chat_id = req["chat_id"]
                 user_id = req["user_id"]
@@ -187,7 +187,19 @@ def join_req(request):
     cfg = get_config()
     delay_minutes = int(cfg.get("approve_delay", 5))
 
-    if delay_minutes <= 0:
+    if delay_minutes < 0:
+        # قبول لاحقاً (يدوي): حفظ الطلب في الانتظار بدون وقت محدد
+        requests_col.update_one(
+            {"chat_id": chat.id, "user_id": user.id},
+            {"$set": {
+                "chat_id": chat.id,
+                "user_id": user.id,
+                "user_name": user.first_name,
+                "approve_at": None
+            }},
+            upsert=True
+        )
+    elif delay_minutes == 0:
         try:
             bot.approve_chat_join_request(chat.id, user.id)
         except Exception as e:
@@ -209,7 +221,12 @@ def join_req(request):
 def get_admin_panel_markup():
     cfg = get_config()
     delay = cfg.get("approve_delay", 5)
-    delay_label = "فوري (0 د)" if delay == 0 else f"كل {delay} دقيقة"
+    if delay < 0:
+        delay_label = "لاحقاً (يدوي)"
+    elif delay == 0:
+        delay_label = "فوري (0 د)"
+    else:
+        delay_label = f"كل {delay} دقيقة"
     channels_count = channels_col.count_documents({})
     users_count = users_col.count_documents({})
 
@@ -236,9 +253,11 @@ def send_admin_panel(chat_id, message_id=None):
     admin_states.pop(chat_id, None)
     cfg = get_config()
     pending_count = requests_col.count_documents({})
+    delay = cfg.get("approve_delay", 5)
+    delay_text = "لاحقاً (قبول يدوي غير محدد بوقت)" if delay < 0 else f"{delay} دقيقة"
     text = (
         "⚙️ <b>لوحة تحكم البوت الشاملة</b>\n\n"
-        f"• <b>مدة قبول الطلبات:</b> {cfg.get('approve_delay', 5)} دقيقة\n"
+        f"• <b>مدة قبول الطلبات:</b> {delay_text}\n"
         f"• <b>الطلبات في الانتظار حالياً:</b> {pending_count}\n"
         f"• <b>عدد الأزرار النشطة:</b> {len(cfg.get('buttons', []))}\n\n"
         "اختر القسم الذي تريد تعديله من الأسفل:"
@@ -368,9 +387,12 @@ def handle_callbacks(call):
 
     # --- التحكم في وقت القبول ---
     elif data == "adm_delay":
+        current_delay = cfg.get("approve_delay", 5)
+        current_delay_str = "لاحقاً (يدوي)" if current_delay < 0 else f"{current_delay} دقيقة"
         markup = types.InlineKeyboardMarkup(row_width=2)
         markup.add(
             types.InlineKeyboardButton("⚡ قبول فوري (0)", callback_data="set_delay_0"),
+            types.InlineKeyboardButton("⏸️ قبول لاحقاً (يدوي)", callback_data="set_delay_later"),
             types.InlineKeyboardButton("⏱ كل 5 دقائق", callback_data="set_delay_5"),
             types.InlineKeyboardButton("⏱ كل 10 دقائق", callback_data="set_delay_10"),
             types.InlineKeyboardButton("⏱ كل 15 دقيقة", callback_data="set_delay_15"),
@@ -379,14 +401,18 @@ def handle_callbacks(call):
         markup.add(types.InlineKeyboardButton("🔙 رجوع", callback_data="adm_main"))
         bot.edit_message_text(
             f"⏳ <b>التحكم في وقت قبول طلبات الانضمام</b>\n\n"
-            f"الوقت الحالي: <b>{cfg.get('approve_delay', 5)} دقيقة</b>\n"
+            f"الوقت الحالي: <b>{current_delay_str}</b>\n"
             f"اختر المدة الجديدة من الأزرار أو أدخل رقماً مخصصاً:",
             ADMIN_ID, call.message.message_id, parse_mode="HTML", reply_markup=markup
         )
 
     elif data.startswith("set_delay_"):
         val = data.replace("set_delay_", "")
-        if val == "custom":
+        if val == "later":
+            update_config({"approve_delay": -1})
+            bot.answer_callback_query(call.id, "✅ تم ضبط القبول على (لاحقاً / يدوي بدون وقت محدد)", show_alert=True)
+            send_admin_panel(ADMIN_ID, call.message.message_id)
+        elif val == "custom":
             admin_states[ADMIN_ID] = {"action": "wait_custom_delay"}
             markup = types.InlineKeyboardMarkup()
             markup.add(types.InlineKeyboardButton("❌ إلغاء", callback_data="adm_delay"))
