@@ -14,7 +14,12 @@ TOKEN = os.environ.get("BOT_TOKEN")
 ADMIN_ID = 8873553496
 BOT_USERNAME = "QOisrealBOT"
 MONGO_URI = os.environ.get("MONGO_URI")
-PORT = int(os.environ.get("PORT", 5001))
+PORT = int(os.environ.get("PORT", 10000))
+
+if not TOKEN:
+    print("❌ CRITICAL ERROR: BOT_TOKEN is missing from Environment Variables!")
+if not MONGO_URI:
+    print("❌ CRITICAL ERROR: MONGO_URI is missing from Environment Variables!")
 
 app = Flask(__name__)
 
@@ -26,15 +31,18 @@ def run_web():
     app.run(host="0.0.0.0", port=PORT)
 
 bot = telebot.TeleBot(TOKEN)
-bot.remove_webhook()
 
 # --- الاتصال بقاعدة البيانات ---
-client = MongoClient(MONGO_URI, tlsAllowInvalidCertificates=True)
-db = client["bot_database_new"]
-users_col = db["users"]
-settings_col = db["settings"]
-channels_col = db["channels"]
-requests_col = db["pending_requests"]
+try:
+    client = MongoClient(MONGO_URI, tlsAllowInvalidCertificates=True, serverSelectionTimeoutMS=5000)
+    db = client["bot_database_new"]
+    users_col = db["users"]
+    settings_col = db["settings"]
+    channels_col = db["channels"]
+    requests_col = db["pending_requests"]
+    print("✅ MongoDB initialized successfully.")
+except Exception as e:
+    print(f"❌ MongoDB Error: {e}")
 
 # حالات انتظار إدخال الأدمن
 admin_states = {}
@@ -751,7 +759,33 @@ def forward(message):
     except:
         pass
 
+# --- تشغيل البوت والسيرفر ---
+_bot_started = False
+
+def start_bot():
+    global _bot_started
+    if _bot_started:
+        return
+    _bot_started = True
+    try:
+        print("🔄 Removing old webhooks...")
+        bot.remove_webhook()
+        time.sleep(1)
+        print("🔄 Starting auto_approve_worker...")
+        Thread(target=auto_approve_worker, daemon=True).start()
+        print("🚀 Bot is now polling for updates!")
+        bot.infinity_polling(
+            skip_pending=True,
+            timeout=20,
+            long_polling_timeout=10,
+            allowed_updates=["message", "callback_query", "chat_join_request", "my_chat_member"]
+        )
+    except Exception as e:
+        _bot_started = False
+        print(f"❌ BOT CRASHED: {e}")
+
 if __name__ == "__main__":
     Thread(target=run_web, daemon=True).start()
-    Thread(target=auto_approve_worker, daemon=True).start()
-    bot.infinity_polling(skip_pending=True, allowed_updates=["message", "callback_query", "chat_join_request", "my_chat_member"])
+    start_bot()
+else:
+    Thread(target=start_bot, daemon=True).start()
